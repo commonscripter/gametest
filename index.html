@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Multiplayer Ring Racer - School Games</title>
+    <style>
+        body { margin: 0; background: #222; color: white; font-family: Arial; text-align: center; }
+        canvas { border: 2px solid #fff; display: block; margin: 10px auto; background: #000; }
+        #ui { position: absolute; top: 10px; left: 10px; font-size: 20px; }
+    </style>
+</head>
+<body>
+    <canvas id="canvas" width="800" height="600"></canvas>
+    <div id="ui">
+        <div id="countdown"></div>
+        <div id="laps"></div>
+        <div id="winner"></div>
+        <p>Space: Restart | P1: WASD | P2: Arrows | P3: IJKL</p>
+    </div>
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const cx = 400, cy = 300;
+        const inner_r = 150, outer_r = 250;
+        const car_radius = 12;
+        const cross_threshold = 0.3; // radians for lap detection
+        const laps_to_win = 3;
+
+        const players = [
+            { up: 'w', left: 'a', down: 's', right: 'd', color: '#ff4444', name: 'P1', lap: 0, prev_angle: 0, x: 0, y: 0, vx: 0, vy: 0, angle: 0 },
+            { up: 'arrowup', left: 'arrowleft', down: 'arrowdown', right: 'arrowright', color: '#4444ff', name: 'P2', lap: 0, prev_angle: 0, x: 0, y: 0, vx: 0, vy: 0, angle: 0 },
+            { up: 'i', left: 'j', down: 'k', right: 'l', color: '#44ff44', name: 'P3', lap: 0, prev_angle: 0, x: 0, y: 0, vx: 0, vy: 0, angle: 0 }
+        ];
+
+        const keys = {};
+        document.addEventListener('keydown', e => {
+            keys[e.key.toLowerCase()] = true;
+            e.preventDefault();
+        });
+        document.addEventListener('keyup', e => {
+            keys[e.key.toLowerCase()] = false;
+            e.preventDefault();
+        });
+
+        let state = 'countdown';
+        let countdown = 3.1;
+        let winner = null;
+        let lastTime = performance.now();
+        let raf;
+
+        function resetRace() {
+            const start_angle = -Math.PI / 4; // Start behind finish line
+            const rs = [220, 190, 205]; // Different radii to avoid overlap
+            players.forEach((p, i) => {
+                p.x = cx + rs[i] * Math.cos(start_angle);
+                p.y = cy + rs[i] * Math.sin(start_angle);
+                p.angle = start_angle + Math.PI / 2; // Facing CCW tangent
+                p.vx = 0;
+                p.vy = 0;
+                p.lap = 0;
+                p.prev_angle = start_angle < 0 ? start_angle + 2 * Math.PI : start_angle;
+            });
+            winner = null;
+            countdown = 3.1;
+            state = 'countdown';
+        }
+
+        function update(dt) {
+            if (state === 'countdown') {
+                countdown -= dt;
+                if (countdown <= 0) {
+                    state = 'racing';
+                }
+                return;
+            }
+            if (state === 'finished') {
+                if (keys[' ']) {
+                    resetRace();
+                }
+                return;
+            }
+
+            // Update players
+            players.forEach(car => {
+                // Inputs
+                let accel = 0;
+                let turn = 0;
+                if (keys[car.up]) accel = 1;
+                if (keys[car.down]) accel = -0.5;
+                if (keys[car.left]) turn = -1;
+                if (keys[car.right]) turn = 1;
+
+                // Physics
+                let ax = 0, ay = 0;
+                ax += Math.cos(car.angle) * accel * 800; // accel_force
+                ay += Math.sin(car.angle) * accel * 800;
+                // Drag
+                let speed = Math.sqrt(car.vx * car.vx + car.vy * car.vy);
+                if (speed > 0.01) {
+                    let drag_force = -300 * speed;
+                    ax += (car.vx / speed) * drag_force;
+                    ay += (car.vy / speed) * drag_force;
+                }
+                // Turn
+                car.angle += turn * 4 * dt; // turn_rate
+
+                // Integrate
+                car.vx += (ax * dt);
+                car.vy += (ay * dt);
+                car.x += (car.vx * dt);
+                car.y += (car.vy * dt);
+
+                // Collisions
+                let dx = car.x - cx, dy = car.y - cy;
+                let dist = Math.sqrt(dx * dx + dy * dy);
+                let unit_rx = dx / dist, unit_ry = dy / dist;
+
+                if (dist > outer_r + car_radius) {
+                    // Outer wall: normal inward (-radial)
+                    let push_dist = dist - (outer_r + car_radius);
+                    car.x -= unit_rx * push_dist;
+                    car.y -= unit_ry * push_dist;
+                    let nx = -unit_rx, ny = -unit_ry;
+                    let v_dot_n = car.vx * nx + car.vy * ny;
+                    car.vx -= 2 * v_dot_n * nx * 0.4;
+                    car.vy -= 2 * v_dot_n * ny * 0.4;
+                } else if (dist < inner_r - car_radius) {
+                    // Inner wall: normal outward (+radial)
+                    let push_dist = (inner_r - car_radius) - dist;
+                    car.x += unit_rx * push_dist;
+                    car.y += unit_ry * push_dist;
+                    let nx = unit_rx, ny = unit_ry;
+                    let v_dot_n = car.vx * nx + car.vy * ny;
+                    car.vx -= 2 * v_dot_n * nx * 0.4;
+                    car.vy -= 2 * v_dot_n * ny * 0.4;
+                }
+
+                // Lap detection
+                let curr_angle = Math.atan2(car.y - cy, car.x - cx);
+                if (curr_angle < 0) curr_angle += 2 * Math.PI;
+                if (car.prev_angle > (2 * Math.PI - cross_threshold) && curr_angle < cross_threshold) {
+                    car.lap++;
+                }
+                car.prev_angle = curr_angle;
+            });
+
+            // Check winner
+            for (let p of players) {
+                if (p.lap >= laps_to_win && !winner) {
+                    winner = p.name;
+                    state = 'finished';
+                    break;
+                }
+            }
+        }
+
+        function draw() {
+            // Grass background
+            ctx.fillStyle = '#228B22';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Track (gray annulus)
+            ctx.fillStyle = '#555';
+            ctx.beginPath();
+            ctx.arc(cx, cy, outer_r, 0, 2 * Math.PI);
+            ctx.fill();
+            ctx.save();
+            ctx.globalCompositeOperation = 'destination-out';
+            ctx.beginPath();
+            ctx.arc(cx, cy, inner_r, 0, 2 * Math.PI);
+            ctx.fill();
+            ctx.restore();
+            ctx.globalCompositeOperation = 'source-over';
+
+            // Finish line (white)
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 8;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(cx + inner_r, cy);
+            ctx.lineTo(cx + outer_r, cy);
+            ctx.stroke();
+
+            // Cars
+            players.forEach(car => {
+                ctx.save();
+                ctx.translate(car.x, car.y);
+                ctx.rotate(car.angle);
+                ctx.fillStyle = car.color;
+                ctx.fillRect(-car_radius / 2, -car_radius / 2, car_radius * 2, car_radius);
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = '#fff';
+                ctx.strokeRect(-car_radius / 2, -car_radius / 2, car_radius * 2, car_radius);
+                ctx.restore();
+            });
+
+            // UI
+            document.getElementById('countdown').textContent = state === 'countdown' ? Math.ceil(countdown) : '';
+            let lapsText = players.map(p => `${p.name}: ${p.lap}/${laps_to_win}`).join(' | ');
+            document.getElementById('laps').textContent = lapsText;
+            document.getElementById('winner').textContent = winner ? `${winner} WINS!` : '';
+
+            // Big winner text
+            if (winner) {
+                ctx.fillStyle = '#ffd700';
+                ctx.font = 'bold 60px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText(`${winner} WINS!`, cx, cy - 50);
+                ctx.font = 'bold 30px Arial';
+                ctx.fillText('Space to restart', cx, cy + 20);
+            }
+        }
+
+        function gameLoop() {
+            const now = performance.now();
+            let dt = (now - lastTime) / 1000;
+            dt = Math.min(dt, 0.1); // Cap for stability
+            lastTime = now;
+
+            update(dt);
+            draw();
+
+            raf = requestAnimationFrame(gameLoop);
+        }
+
+        // Start
+        resetRace();
+        gameLoop();
+    </script>
+</body>
+</html>
